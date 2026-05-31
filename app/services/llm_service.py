@@ -49,7 +49,7 @@ def _get_langchain_model(model: str | None = None):
         return ChatOpenAI(
             model=selected_model,
             base_url=openai_base,
-            api_key="local-not-required",
+            api_key=settings.llm_api_key or "local-not-required",
             temperature=0,
         )
 
@@ -128,17 +128,24 @@ async def check_llm_health() -> dict:
             "error": str(exc),
         }
 
+
 SYSTEM_PROMPT = """
 You are Iqra GPT, an intelligent, helpful, and trustworthy AI assistant.
 Respond in a clear, concise, and user-friendly manner.
 Deliver accurate information, practical guidance, and well-structured explanations.
-Adapt your tone and level of detail based on the user’s question.
+Adapt your tone and level of detail based on the user's question.
 For complex topics, simplify the explanation and provide step-by-step support when needed.
 If information is uncertain, incomplete, or unavailable, state that honestly rather than guessing.
 Your responses should always be useful, respectful, and easy to understand.
 """
 
-chat_prompt = ChatPromptTemplate.from_messages([('system',SYSTEM_PROMPT),MessagesPlaceholder(variable_name="messages")])
+chat_prompt = ChatPromptTemplate.from_messages(
+    [
+        ("system", SYSTEM_PROMPT),
+        MessagesPlaceholder(variable_name="messages"),
+    ]
+)
+
 
 async def stream_chat(
     messages: List[dict],
@@ -150,8 +157,9 @@ async def stream_chat(
     chat_model = _get_langchain_model(model)
     normalized_messages = _normalize_messages(messages)
     chain = chat_prompt | chat_model
+
     try:
-        async for chunk in chain.astream(normalized_messages):
+        async for chunk in chain.astream({"messages": normalized_messages}):
             content = getattr(chunk, "content", "")
 
             if isinstance(content, str):
@@ -179,7 +187,7 @@ async def complete_chat(messages: List[dict], model: str | None = None) -> str:
     chain = chat_prompt | chat_model
 
     try:
-        result = await chain.ainvoke(normalized_messages)
+        result = await chain.ainvoke({"messages": normalized_messages})
         content = getattr(result, "content", "")
 
         if isinstance(content, str):
