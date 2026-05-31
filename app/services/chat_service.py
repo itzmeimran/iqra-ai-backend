@@ -1,4 +1,4 @@
-from __future__ import annotations
+from app.services import llm_service
 from datetime import datetime, timezone
 from typing import List, Optional
 from bson import ObjectId
@@ -175,14 +175,53 @@ async def get_last_assistant_message(session_id: str) -> Optional[dict]:
 
 
 async def auto_title_session(session_id: str, user_id: str, user_content: str) -> None:
-    """Set the chat title from the first user message (first 50 chars)."""
+    """
+    Auto-generate a chat title from the first user message using LLM.
+    """
     db = get_db()
     count = await db.messages.count_documents({"sessionId": session_id})
-    if count <= 1:   # just inserted the first message
-        title = user_content[:50].strip()
-        if len(user_content) > 50:
-            title += "…"
+    
+    # Only generate title for the first message
+    if count > 1:
+        return
+    
+    # Build proper message format for the LLM
+    data = user_content[:200].strip()  # Use more context for better titles
+    
+    # Create the title generation prompt
+    title_prompt = f"""Generate a brief, descriptive title (max 6 words) for a chat that starts with this message:
+    
+"{data}"
+
+Only respond with the title, nothing else."""
+
+    # Properly call the LLM service with correct message format
+    messages = [{"role": "user", "content": title_prompt}]
+    
+    try:
+        # Await the async complete_chat function
+        title = await llm_service.complete_chat(messages)
+        
+        # Clean up the response
+        title = title.strip().strip('"').strip("'")
+        
+        # Truncate if too long
+        if len(title) > 50:
+            title = title[:47] + "…"
+        
+        # Update the session
         await db.chat_sessions.update_one(
             {"_id": ObjectId(session_id)},
             {"$set": {"title": title, "updatedAt": _utcnow()}},
         )
+    except Exception as e:
+        # Fallback: use first 50 chars of user message as title
+        fallback_title = user_content[:50].strip()
+        if len(user_content) > 50:
+            fallback_title += "…"
+        
+        await db.chat_sessions.update_one(
+            {"_id": ObjectId(session_id)},
+            {"$set": {"title": fallback_title, "updatedAt": _utcnow()}},
+        )
+
