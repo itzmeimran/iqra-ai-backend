@@ -19,6 +19,8 @@ class UserModel(BaseModel):
     name: str
     email: str
     passwordHash: Optional[str] = None
+    password:str
+    confirmPassword:str
     authProvider: Literal["local", "google"] = "local"
     googleId: Optional[str] = None
     avatarUrl: Optional[str] = None
@@ -28,7 +30,6 @@ class UserModel(BaseModel):
     refreshToken: Optional[str] = None   # hashed refresh token stored for invalidation
     createdAt: datetime = Field(default_factory=utcnow)
     updatedAt: datetime = Field(default_factory=utcnow)
-
     model_config = {"populate_by_name": True}
 
 

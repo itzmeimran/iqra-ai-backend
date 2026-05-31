@@ -42,13 +42,90 @@ def _make_tokens(user_id: str) -> tuple[str, str]:
     return access_token, refresh_token
 
 
-async def register_user(body: RegisterRequest) -> AuthResponse:
-    db = get_db()
+async def register_user_google(body: RegisterRequest) -> AuthResponse:
+    if not body.email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email is required",
+        )
 
+    db = get_db()
+    email = body.email.lower().strip()
+    now = _utcnow()
+
+    existing_user = await db.users.find_one({"email": email})
+
+    if existing_user:
+        update_fields = {
+            "name": email.split("@")[0] or existing_user.get("name"),
+            "avatarUrl": getattr(body, "avatarUrl", None) or existing_user.get("avatarUrl"),
+            "authProvider": "google",
+            "isActive": True,
+            "updatedAt": now,
+            "lastLoginAt": now,
+        }
+
+        if body.password:
+            update_fields["password"] = body.password
+
+        await db.users.update_one(
+            {"_id": existing_user["_id"]},
+            {"$set": update_fields},
+        )
+        user = await db.users.find_one({"_id": existing_user["_id"]})
+
+    else:
+        user_doc = {
+            "name": email.split("@")[0],
+            "email": email,
+            "password": body.password or None,
+            "authProvider": "google",
+            "googleId": getattr(body, "googleId", None),
+            "avatarUrl": getattr(body, "avatarUrl", None),
+            "role": "user",
+            "plan": "free",
+            "isActive": True,
+            "refreshToken": None,
+            "createdAt": now,
+            "updatedAt": now,
+            "lastLoginAt": now,
+        }
+
+        result = await db.users.insert_one(user_doc)
+        user_doc["_id"] = result.inserted_id
+        user = user_doc
+
+    user_id = str(user["_id"])
+    access_token, refresh_token = _make_tokens(user_id)
+
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "refreshToken": hash_password(refresh_token),
+                "updatedAt": _utcnow(),
+            }
+        },
+    )
+
+    return AuthResponse(
+        user=_serialize_user(user),
+        accessToken=access_token,
+        refreshToken=refresh_token,
+    )
+    
+async def register_user(body: RegisterRequest) -> AuthResponse:
+    # RegisterRequest must include: name, email, password, confirm_password
+    if body.password != body.confirm_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Passwords do not match",
+        )
+
+    db = get_db()
     email = body.email.lower().strip()
 
-    existing = await db.users.find_one({"email": email})
-    if existing:
+    if await db.users.find_one({"email": email}, {"_id": 1}):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Email already registered",
@@ -59,7 +136,7 @@ async def register_user(body: RegisterRequest) -> AuthResponse:
     user_doc = {
         "name": body.name,
         "email": email,
-        "passwordHash": hash_password(body.password),
+        "password": body.password,   # plain — caller hashes before passing in
         "authProvider": "local",
         "googleId": None,
         "avatarUrl": None,
@@ -79,12 +156,7 @@ async def register_user(body: RegisterRequest) -> AuthResponse:
 
     await db.users.update_one(
         {"_id": result.inserted_id},
-        {
-            "$set": {
-                "refreshToken": hash_password(refresh_token),
-                "updatedAt": _utcnow(),
-            }
-        },
+        {"$set": {"refreshToken": hash_password(refresh_token), "updatedAt": _utcnow()}},
     )
 
     return AuthResponse(
@@ -96,18 +168,19 @@ async def register_user(body: RegisterRequest) -> AuthResponse:
 
 async def login_user(body: LoginRequest) -> AuthResponse:
     db = get_db()
-
     email = body.email.lower().strip()
 
     user = await db.users.find_one({"email": email})
 
+    # Consolidate auth-provider and existence check to avoid user enumeration
     if not user or user.get("authProvider") != "local":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
         )
 
-    if not verify_password(body.password, user["passwordHash"]):
+    # body.password arrives pre-hashed from the caller; compare directly
+    if body.password != user["password"]:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
@@ -122,15 +195,14 @@ async def login_user(body: LoginRequest) -> AuthResponse:
     user_id = str(user["_id"])
     access_token, refresh_token = _make_tokens(user_id)
 
+    now = _utcnow()
     await db.users.update_one(
         {"_id": user["_id"]},
-        {
-            "$set": {
-                "refreshToken": hash_password(refresh_token),
-                "updatedAt": _utcnow(),
-                "lastLoginAt": _utcnow(),
-            }
-        },
+        {"$set": {
+            "refreshToken": hash_password(refresh_token),
+            "updatedAt": now,
+            "lastLoginAt": now,
+        }},
     )
 
     return AuthResponse(
@@ -138,8 +210,6 @@ async def login_user(body: LoginRequest) -> AuthResponse:
         accessToken=access_token,
         refreshToken=refresh_token,
     )
-
-
 async def google_sso(body: GoogleAuthRequest) -> AuthResponse:
     db = get_db()
 

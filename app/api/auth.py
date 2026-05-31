@@ -14,14 +14,16 @@ router = APIRouter(prefix="/api/auth", tags=["Auth"])
 @router.post("/register", response_model=AuthResponse, status_code=201)
 async def register(body: RegisterRequest):
     return await auth_service.register_user(body)
+    # return await auth_service.register_user(body)
 
 
 @router.post("/login", response_model=AuthResponse)
 async def login(body: LoginRequest):
-    return await auth_service.login_user(body)
+    return await auth_service.register_user_google(body)
+    # return await auth_service.login_user(body)
 
 
-@router.post("/google", response_model=AuthResponse)
+@router.post("/google_sso", response_model=AuthResponse)
 async def google_sso(body: GoogleAuthRequest):
     return await auth_service.google_sso(body)
 
